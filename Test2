@@ -1,0 +1,537 @@
+
+==================== settings.gradle.kts ====================
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "GeminiOverlay"
+include(":app")
+
+==================== build.gradle.kts ====================
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+
+==================== gradle.properties ====================
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+
+==================== gradle/wrapper/gradle-wrapper.properties ====================
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+
+==================== app/build.gradle.kts ====================
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.example.geminioverlay"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.example.geminioverlay"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+    }
+    buildTypes {
+        release { isMinifyEnabled = false }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+==================== app/src/main/AndroidManifest.xml ====================
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="Gemini Overlay"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".OverlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+</manifest>
+
+==================== app/src/main/java/com/example/geminioverlay/MainActivity.kt ====================
+package com.example.geminioverlay
+
+import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+
+class MainActivity : Activity() {
+    private val reqOverlay = 1
+    private val reqProjection = 2
+    private lateinit var keyInput: EditText
+    private lateinit var modelInput: EditText
+    private lateinit var intervalInput: EditText
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("gemini_prefs", MODE_PRIVATE)
+        val pad = (20 * resources.displayMetrics.density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad * 2, pad, pad)
+        }
+        root.addView(TextView(this).apply {
+            text = "Gemini Overlay"
+            textSize = 24f
+        })
+        root.addView(TextView(this).apply {
+            text = "Оверлей поверх екрана: стежить за екраном і сам показує відповідь Gemini, коли з'являється питання."
+            setPadding(0, pad / 2, 0, pad)
+        })
+
+        keyInput = EditText(this).apply {
+            hint = "Gemini API key"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(prefs.getString("key", ""))
+        }
+        root.addView(keyInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        modelInput = EditText(this).apply {
+            hint = "Модель"
+            setText(prefs.getString("model", "gemini-2.5-flash"))
+        }
+        root.addView(modelInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        intervalInput = EditText(this).apply {
+            hint = "Інтервал перевірки екрана, сек (мін. 2)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(prefs.getInt("interval", 4).toString())
+        }
+        root.addView(intervalInput, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        root.addView(Button(this).apply {
+            text = "Запустити"
+            setOnClickListener { onStartClicked() }
+        })
+        root.addView(Button(this).apply {
+            text = "Зупинити"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, OverlayService::class.java)
+                    .setAction(OverlayService.ACTION_STOP))
+            }
+        })
+        setContentView(root)
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 0)
+        }
+    }
+
+    private fun onStartClicked() {
+        val key = keyInput.text.toString().trim()
+        if (key.isEmpty()) {
+            Toast.makeText(this, "Введіть API key", Toast.LENGTH_SHORT).show()
+            return
+        }
+        getSharedPreferences("gemini_prefs", MODE_PRIVATE).edit()
+            .putString("key", key)
+            .putString("model", modelInput.text.toString().trim().ifEmpty { "gemini-2.5-flash" })
+            .putInt("interval", (intervalInput.text.toString().toIntOrNull() ?: 4).coerceAtLeast(2))
+            .apply()
+
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Дозвольте показ поверх інших програм", Toast.LENGTH_LONG).show()
+            startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                reqOverlay
+            )
+        } else {
+            requestProjection()
+        }
+    }
+
+    private fun requestProjection() {
+        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(mgr.createScreenCaptureIntent(), reqProjection)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            reqOverlay -> if (Settings.canDrawOverlays(this)) requestProjection()
+            else Toast.makeText(this, "Дозвіл не надано", Toast.LENGTH_SHORT).show()
+
+            reqProjection -> if (resultCode == RESULT_OK && data != null) {
+                val svc = Intent(this, OverlayService::class.java)
+                    .putExtra("code", resultCode)
+                    .putExtra("data", data)
+                startForegroundService(svc)
+                moveTaskToBack(true)
+            }
+        }
+    }
+}
+
+==================== app/src/main/java/com/example/geminioverlay/GeminiClient.kt ====================
+package com.example.geminioverlay
+
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+object GeminiClient {
+    private const val PROMPT =
+        "Це знімок екрана телефона. Якщо на ньому є питання або завдання " +
+        "(тест, вікторина, задача), дай правильну відповідь і коротке пояснення " +
+        "(1-2 речення). Відповідай мовою питання. " +
+        "Якщо питань на екрані немає — відповідай рівно одним словом: NONE"
+
+    /** Синхронний виклик — запускати у фоновому потоці. */
+    fun ask(apiKey: String, model: String, jpeg: ByteArray): String {
+        return try {
+            val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+            val body = JSONObject().put(
+                "contents", JSONArray().put(
+                    JSONObject().put(
+                        "parts", JSONArray()
+                            .put(JSONObject().put("text", PROMPT))
+                            .put(
+                                JSONObject().put(
+                                    "inline_data",
+                                    JSONObject().put("mime_type", "image/jpeg").put("data", b64)
+                                )
+                            )
+                    )
+                )
+            )
+
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("x-goog-api-key", apiKey)
+            conn.connectTimeout = 15000
+            conn.readTimeout = 60000
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream.bufferedReader().use { it.readText() }
+
+            if (code !in 200..299) {
+                val msg = try {
+                    JSONObject(text).getJSONObject("error").getString("message")
+                } catch (e: Exception) { text.take(300) }
+                return "Помилка $code: $msg"
+            }
+
+            val json = JSONObject(text)
+            val cands = json.optJSONArray("candidates")
+            if (cands == null || cands.length() == 0) {
+                return "Gemini не повернув відповіді.\n" + json.optJSONObject("promptFeedback")?.toString().orEmpty()
+            }
+            val parts = cands.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
+            sb.toString().trim().ifEmpty { "Порожня відповідь." }
+        } catch (e: Exception) {
+            "Помилка: ${e.message}"
+        }
+    }
+}
+
+==================== app/src/main/java/com/example/geminioverlay/OverlayService.kt ====================
+package com.example.geminioverlay
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+
+class OverlayService : Service() {
+
+    companion object {
+        const val ACTION_STOP = "com.example.geminioverlay.STOP"
+        private const val CHANNEL = "overlay"
+        private const val SIG_W = 40
+        private const val SIG_H = 80
+        private const val CHANGE_THRESHOLD = 5   // середня різниця яскравості (0..255)
+    }
+
+    private lateinit var wm: WindowManager
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var latest: Image? = null
+    private var screenW = 0
+    private var screenH = 0
+
+    private var bubble: View? = null
+    private var panel: View? = null
+    private var statusView: TextView? = null
+    private var bodyView: TextView? = null
+    private var modeBtn: TextView? = null
+
+    private data class Entry(val time: String, val text: String)
+    private val history = mutableListOf<Entry>()
+    private var histIdx = -1
+
+    private var intervalMs = 4000L
+    private var autoMode = true   // true = стежить сам, false = покадровий режим (один кадр за натисканням ⟳)
+    private var panelHidden = false
+    private var inFlight = false
+    private var prevSig: IntArray? = null
+    private var nextAllowedAt = 0L
+
+    private val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
+    private val tick = object : Runnable {
+        override fun run() {
+            try { doTick(force = false) } catch (_: Exception) {}
+            handler.postDelayed(this, intervalMs)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (projection != null) return START_NOT_STICKY
+
+        startForegroundCompat()
+
+        @Suppress("DEPRECATION")
+        val data = intent?.getParcelableExtra<Intent>("data")
+        val code = intent?.getIntExtra("code", 0) ?: 0
+        if (data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val prefs = getSharedPreferences("gemini_prefs", MODE_PRIVATE)
+        intervalMs = max(2, prefs.getInt("interval", 4)) * 1000L
+
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        setupProjection(code, data)
+        addPanel()
+        addBubble()
+        handler.postDelayed(tick, 1500)
+        return START_NOT_STICKY
+    }
+
+    // ---------- foreground ----------
+
+    private fun startForegroundCompat() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Gemini Overlay", NotificationManager.IMPORTANCE_LOW)
+        )
+        val stopPi = PendingIntent.getService(
+            this, 0,
+            Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = Notification.Builder(this, CHANNEL)
+            .setContentTitle("Gemini Overlay працює")
+            .setContentText("Стежить за екраном і показує відповіді")
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_delete), "Зупинити", stopPi
+                ).build()
+            )
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1, notif)
+        }
+    }
+
+    // ---------- screen capture ----------
+
+    private fun setupProjection(code: Int, data: Intent) {
+        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val proj = mgr.getMediaProjection(code, data)
+        projection = proj
+        proj.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { handler.post { stopSelf() } }
+        }, handler)
+
+        val dm = DisplayMetrics()
+        val display = (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+            .getDisplay(Display.DEFAULT_DISPLAY)
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(dm)
+        screenW = dm.widthPixels
+        screenH = dm.heightPixels
+
+        val r = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 3)
+        reader = r
+        r.setOnImageAvailableListener({ rd ->
+            val img = try { rd.acquireLatestImage() } catch (e: Exception) { null }
+            if (img != null) {
+                latest?.close()
+                latest = img
+            }
+        }, handler)
+
+        virtualDisplay = proj.createVirtualDisplay(
+            "gemini-capture", screenW, screenH, dm.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler
+        )
+    }
+
+    private fun latestBitmap(): Bitmap? {
+        val img = latest ?: return null
+        return try {
+            val plane = img.planes[0]
+            val rowPadding = plane.rowStride - plane.pixelStride * screenW
+            val full = Bitmap.createBitmap(
+                screenW + rowPadding / plane.pixelStride, screenH, Bitmap.Config.ARGB_8888
+            )
+            plane.buffer.rewind()
+            full.copyPixelsFromBuffer(plane.buffer)
+            val cropped = Bitmap.createBitmap(full, 0, 0, screenW, screenH)
+            if (cropped.isMutable) cropped else cropped.copy(Bitmap.Config.ARGB_8888, true)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Закрашує наш власний оверлей чорним, щоб Gemini не «читав» сам себе. */
+    private fun maskOverlays(bmp: Bitmap) {
+        val c = Canvas(bmp)
+        val p = Paint().apply { color = Color.BLACK }
+        for (v in listOf(panel, bubble)) {
+            if (v == null || v.visibility != View.VISIBLE || !v.isAttachedToWindow) continue
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            c.drawRect(
+                loc[0].toFloat(), loc[1].toFloat(),
+                (loc[0] + v.width).toFloat(), (loc[1] + v.height).toFloat(), p
+            )
+        }
+    }
+
+    private fun signature(b: Bitmap): IntArray {
+        val s = Bitmap.createScaledBitmap(b, SIG_W, SIG_H, true)
+        val px = IntArray(SIG_W * SIG_H)
+        s.getPixels(px, 0, SIG_W, 0, 0, SIG_W, SIG_H)
+        if (s !== b) s.recycle()
+        return IntArray(px.size) {
+            val c = px[it]
+            (Color.red(c) * 30 + Color.green(c) * 59 + Color.blue(c) * 11) / 100
+        }
+    }
+
+    private fun diff(a: IntArray, b: IntArray): Int {
+        var sum = 0L
+        for (i in a.indices) sum += abs(a[i] - b[i])
+        return (sum / a.size).toInt()
+    }
+
+    private fun encode(bmp: Bitmap): ByteArray {
+        val m = max(bmp.width, bmp.height)
+        val send = if (m > 1600) {
+            val k = 1600f / m
+            Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
+        } else bmp
+        val out = ByteArrayOutputStream()
+        send.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        return out.toByteArray()
+    }
+
+    // ---------- main live loop ----------
+
+    private fun doTick(force: Boolean) {
+        if (!force && (!autoMode || panelHidden)) return
+        if (in
